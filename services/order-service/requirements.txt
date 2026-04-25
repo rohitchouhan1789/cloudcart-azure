@@ -1,0 +1,9 @@
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+azure-servicebus==7.12.1
+azure-cosmos==4.6.0
+azure-identity==1.16.0
+azure-keyvault-secrets==4.8.0
+pydantic==2.7.1
+pydantic-settings==2.2.1
+prometheus-fastapi-instrumentator==7.0.0

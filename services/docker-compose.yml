@@ -1,0 +1,135 @@
+version: "3.9"
+
+# ── CloudCart local dev environment ──────────────────────────────────────────
+# Runs all 3 services + local Azure service emulators.
+# Azure services (Key Vault, Workload Identity) are bypassed in local mode —
+# secrets are passed as plain env vars (never do this in production).
+
+services:
+
+  # ── Infrastructure ──────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cloudcart
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: products
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudcart"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Azure Cosmos DB emulator — runs locally for dev/test
+  cosmos:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:latest
+    environment:
+      AZURE_COSMOS_EMULATOR_PARTITION_COUNT: "3"
+      AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE: "false"
+    ports:
+      - "8081:8081"
+      - "10251:10251"
+      - "10252:10252"
+      - "10253:10253"
+      - "10254:10254"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "https://localhost:8081/_explorer/emulator.pem", "-k"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  # Azure Service Bus emulator
+  servicebus:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    ports:
+      - "5672:5672"
+      - "5671:5671"
+
+  # ── Microservices ────────────────────────────────────────────────────────────
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      target: runtime
+    ports:
+      - "8000:8000"
+    environment:
+      PRODUCT_SERVICE_URL: "http://product-service:8001"
+      ORDER_SERVICE_URL:   "http://order-service:8002"
+      INTERNAL_API_KEY:    "dev-internal-key"
+      # Azure AD disabled in local dev
+      AZURE_TENANT_ID:     ""
+      KEY_VAULT_URL:       ""
+    depends_on:
+      product-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health').raise_for_status()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  product-service:
+    build:
+      context: ./product-service
+      target: runtime
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL:     "postgresql+asyncpg://cloudcart:password@postgres:5432/products"
+      REDIS_URL:        "redis://redis:6379/0"
+      INTERNAL_API_KEY: "dev-internal-key"
+      KEY_VAULT_URL:    ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8001/health').raise_for_status()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  order-service:
+    build:
+      context: ./order-service
+      target: runtime
+    ports:
+      - "8002:8002"
+    environment:
+      # Cosmos DB emulator endpoint + key
+      COSMOS_ENDPOINT:       "https://cosmos:8081/"
+      COSMOS_DATABASE:       "cloudcart"
+      COSMOS_CONTAINER:      "orders"
+      SERVICEBUS_NAMESPACE:  ""   # disabled locally (no emulator auth)
+      INTERNAL_API_KEY:      "dev-internal-key"
+      KEY_VAULT_URL:         ""
+    depends_on:
+      cosmos:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8002/health').raise_for_status()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
